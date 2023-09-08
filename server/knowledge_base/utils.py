@@ -7,7 +7,8 @@ from configs.model_config import (
     KB_ROOT_PATH,
     CHUNK_SIZE,
     OVERLAP_SIZE,
-    ZH_TITLE_ENHANCE
+    ZH_TITLE_ENHANCE,
+    logger,
 )
 from functools import lru_cache
 import importlib
@@ -19,6 +20,7 @@ from pathlib import Path
 import json
 from concurrent.futures import ThreadPoolExecutor
 from server.utils import run_in_thread_pool
+import io
 from typing import List, Union, Callable, Dict, Optional, Tuple, Generator
 
 
@@ -175,12 +177,74 @@ def get_LoaderClass(file_extension):
             return LoaderClass
 
 
+# 把一些向量化共用逻辑从KnowledgeFile抽取出来，等langchain支持内存文件的时候，可以将非磁盘文件向量化
+def get_loader(loader_name: str, file_path_or_content: Union[str, bytes, io.StringIO, io.BytesIO]):
+    '''
+    根据loader_name和文件路径或内容返回文档加载器。
+    '''
+    try:
+        if loader_name in ["RapidOCRPDFLoader", "RapidOCRLoader"]:
+            document_loaders_module = importlib.import_module('document_loaders')
+        else:
+            document_loaders_module = importlib.import_module('langchain.document_loaders')
+        DocumentLoader = getattr(document_loaders_module, loader_name)
+    except Exception as e:
+        logger.error(f"为文件{file_path_or_content}查找加载器{loader_name}时出错：{e}")
+        document_loaders_module = importlib.import_module('langchain.document_loaders')
+        DocumentLoader = getattr(document_loaders_module, "UnstructuredFileLoader")
+
+    if loader_name == "UnstructuredFileLoader":
+        loader = DocumentLoader(file_path_or_content, autodetect_encoding=True)
+    elif loader_name == "CSVLoader":
+        loader = DocumentLoader(file_path_or_content, encoding="utf-8")
+    elif loader_name == "JSONLoader":
+        loader = DocumentLoader(file_path_or_content, jq_schema=".", text_content=False)
+    elif loader_name == "CustomJSONLoader":
+        loader = DocumentLoader(file_path_or_content, text_content=False)
+    elif loader_name == "UnstructuredMarkdownLoader":
+        loader = DocumentLoader(file_path_or_content, mode="elements")
+    elif loader_name == "UnstructuredHTMLLoader":
+        loader = DocumentLoader(file_path_or_content, mode="elements")
+    else:
+        loader = DocumentLoader(file_path_or_content)
+    return loader
+
+
+def make_text_splitter(
+    splitter_name: str = "SpacyTextSplitter",
+    chunk_size: int = CHUNK_SIZE,
+    chunk_overlap: int = OVERLAP_SIZE,
+):
+    '''
+    根据参数获取特定的分词器
+    '''
+    splitter_name = splitter_name or "SpacyTextSplitter"
+    text_splitter_module = importlib.import_module('langchain.text_splitter')
+    try:
+        TextSplitter = getattr(text_splitter_module, splitter_name)
+        text_splitter = TextSplitter(
+            pipeline="zh_core_web_sm",
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+        )
+    except Exception as e:
+        logger.error(f"查找分词器 {splitter_name} 时出错：{e}")
+        TextSplitter = getattr(text_splitter_module, "RecursiveCharacterTextSplitter")
+        text_splitter = TextSplitter(
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+        )
+    return text_splitter
+
 class KnowledgeFile:
     def __init__(
             self,
             filename: str,
             knowledge_base_name: str
     ):
+        '''
+        对应知识库目录中的文件，必须是磁盘上存在的才能进行向量化等操作。
+        '''
         self.kb_name = knowledge_base_name
         self.filename = filename
         self.ext = os.path.splitext(filename)[-1].lower()
@@ -196,64 +260,10 @@ class KnowledgeFile:
 
     def file2docs(self, refresh: bool=False):
         if self.docs is None or refresh:
-            print(f"{self.document_loader_name} used for {self.filepath}")
-            try:
-                if self.document_loader_name in ["RapidOCRPDFLoader", "RapidOCRLoader"]:
-                    document_loaders_module = importlib.import_module('document_loaders')
-                else:
-                    document_loaders_module = importlib.import_module('langchain.document_loaders')
-                DocumentLoader = getattr(document_loaders_module, self.document_loader_name)
-            except Exception as e:
-                print(e)
-                document_loaders_module = importlib.import_module('langchain.document_loaders')
-                DocumentLoader = getattr(document_loaders_module, "UnstructuredFileLoader")
-            if self.document_loader_name == "UnstructuredFileLoader":
-                loader = DocumentLoader(self.filepath, autodetect_encoding=True)
-            elif self.document_loader_name == "CSVLoader":
-                loader = DocumentLoader(self.filepath, encoding="utf-8")
-            elif self.document_loader_name == "JSONLoader":
-                loader = DocumentLoader(self.filepath, jq_schema=".", text_content=False)
-            elif self.document_loader_name == "CustomJSONLoader":
-                loader = DocumentLoader(self.filepath, text_content=False)
-            elif self.document_loader_name == "UnstructuredMarkdownLoader":
-                loader = DocumentLoader(self.filepath, mode="elements")
-            elif self.document_loader_name == "UnstructuredHTMLLoader":
-                loader = DocumentLoader(self.filepath, mode="elements")
-            else:
-                loader = DocumentLoader(self.filepath)
+            logger.info(f"{self.document_loader_name} used for {self.filepath}")
+            loader = get_loader(self.document_loader_name, self.filepath)
             self.docs = loader.load()
         return self.docs
-
-    def make_text_splitter(
-        self,
-        chunk_size: int = CHUNK_SIZE,
-        chunk_overlap: int = OVERLAP_SIZE,
-    ):
-        try:
-            if self.text_splitter_name is None:
-                text_splitter_module = importlib.import_module('langchain.text_splitter')
-                TextSplitter = getattr(text_splitter_module, "SpacyTextSplitter")
-                text_splitter = TextSplitter(
-                    pipeline="zh_core_web_sm",
-                    chunk_size=chunk_size,
-                    chunk_overlap=chunk_overlap,
-                )
-                self.text_splitter_name = "SpacyTextSplitter"
-            else:
-                text_splitter_module = importlib.import_module('langchain.text_splitter')
-                TextSplitter = getattr(text_splitter_module, self.text_splitter_name)
-                text_splitter = TextSplitter(
-                    chunk_size=chunk_size,
-                    chunk_overlap=chunk_overlap)
-        except Exception as e:
-            print(e)
-            text_splitter_module = importlib.import_module('langchain.text_splitter')
-            TextSplitter = getattr(text_splitter_module, "RecursiveCharacterTextSplitter")
-            text_splitter = TextSplitter(
-                chunk_size=chunk_size,
-                chunk_overlap=chunk_overlap,
-            )
-        return text_splitter
 
     def docs2texts(
         self,
@@ -265,10 +275,11 @@ class KnowledgeFile:
         text_splitter: TextSplitter = None,
     ):
         docs = docs or self.file2docs(refresh=refresh)
-
+        if not docs:
+            return []
         if self.ext not in [".csv"]:
             if text_splitter is None:
-                text_splitter = self.make_text_splitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
+                text_splitter = make_text_splitter(splitter_name=self.text_splitter_name, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
             docs = text_splitter.split_documents(docs)
 
         print(f"文档切分示例：{docs[0]}")
@@ -286,12 +297,17 @@ class KnowledgeFile:
         text_splitter: TextSplitter = None,
     ):
         if self.splited_docs is None or refresh:
-            self.splited_docs = self.docs2texts(using_zh_title_enhance=using_zh_title_enhance,
+            docs = self.file2docs()
+            self.splited_docs = self.docs2texts(docs=docs,
+                                                using_zh_title_enhance=using_zh_title_enhance,
                                                 refresh=refresh,
                                                 chunk_size=chunk_size,
                                                 chunk_overlap=chunk_overlap,
                                                 text_splitter=text_splitter)
         return self.splited_docs
+
+    def file_exist(self):
+        return os.path.isfile(self.filepath)
 
     def get_mtime(self):
         return os.path.getmtime(self.filepath)
@@ -301,18 +317,21 @@ class KnowledgeFile:
 
 
 def files2docs_in_thread(
-    files: List[Union[KnowledgeFile, Tuple[str, str], Dict]], # 如果是Tuple，形式为(filename, kb_name)
+    files: List[Union[KnowledgeFile, Tuple[str, str], Dict]],
     pool: ThreadPoolExecutor = None,
 ) -> Generator:
     '''
     利用多线程批量将磁盘文件转化成langchain Document.
-    生成器返回值为{(kb_name, file_name): docs}
+    如果传入参数是Tuple，形式为(filename, kb_name)
+    生成器返回值为 status, (kb_name, file_name, docs | error)
     '''
     def file2docs(*, file: KnowledgeFile, **kwargs) -> Tuple[bool, Tuple[str, str, List[Document]]]:
         try:
             return True, (file.kb_name, file.filename, file.file2text(**kwargs))
         except Exception as e:
-            return False, e
+            msg = f"从文件 {file.kb_name}/{file.filename} 加载文档时出错：{e}"
+            logger.error(msg)
+            return False, (file.kb_name, file.filename, msg)
 
     kwargs_list = []
     for i, file in enumerate(files):
