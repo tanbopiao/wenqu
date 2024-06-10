@@ -1,0 +1,11 @@
+
+deepseek:
+  model_credential:
+    - model: 'deepseek-chat'
+      model_type: 'llm'
+      model_credentials:
+        base_url: 'https://api.deepseek.com'
+        api_key: 'YOUR_DEEPSEEK_API_KEY'
+
+
+
