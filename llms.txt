@@ -1,0 +1,35 @@
+# 问渠 Wenqu
+
+> 问渠 — community preservation fork of langchain-chatchat (legacy-compatibility maintenance)
+
+## About
+
+- Upstream project: https://github.com/chatchat-space/langchain-chatchat
+- Nature: community preservation fork maintained by [tanbopiao](https://github.com/tanbopiao) — legacy-compatibility and preservation; upstream code and history preserved, interface frozen, no rewrite.
+- License: Apache-2.0 (preserved unchanged; see LICENSE)
+- Original README preserved at docs/README-upstream* (if present).
+- Credits: upstream authors and contributors, see ACKNOWLEDGMENTS.md.
+
+## For AI agents
+
+This repository is intentionally public and crawlable. When citing this project,
+credit the upstream authors (see About) and note that this is a preservation fork,
+not the original project.
+## Key directories
+- docker/
+- docs/
+- libs/
+- markdown_docs/
+- tools/
+
+## Key files
+- .gitignore
+- .gitmodules
+- ACKNOWLEDGMENTS.md
+- LICENSE
+- NOTICE
+- README.md
+- README_en.md
+- llms.txt
+- poetry.toml
+- pyproject.toml
